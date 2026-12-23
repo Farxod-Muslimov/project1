@@ -25,7 +25,7 @@ def lambda_handler(event, context):
             "Content-Type": "application/json"
         },
         "body": json.dumps({
-            "APIVersion": "v1.1",
+            "APIVersion": "v1.2",
             "Message": "AWS Lambda with Docker and Python!",
             "Developer": "Farxod Muslimov",
             "Python": str(sys.version),
