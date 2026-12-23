@@ -1,4 +1,4 @@
-Gitlab CI/CD-Docker on AWS Lambda
+Github CI/CD-Docker on AWS Lambda
 
 CI/CD status:
 
