@@ -1,0 +1,181 @@
+#-----------------------------------------------
+# GitHub Actions CI/CD Pipeline
+# Docker to AWS Lambda using OIDC
+#-----------------------------------------------
+
+name: GitHub-CI-CD-to-AWS-Lambda
+
+env:
+    ECR_REPOSITORY: amd64/lambda
+    AWS_REGION: eu-central-1
+    LAMBDA_DEV_NAME: lambda-dev
+    LAMBDA_PRD_NAME: lambda-prod
+    AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID}}
+
+permissions:
+    id-token: write
+    contents: read
+
+on:
+  push:
+    branches:
+      - dev
+      - main
+
+
+#-----------------------------------------------
+# VALIDATE
+#-----------------------------------------------
+
+jobs:
+
+  job_validate:
+    name: VALIDATE
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: GitHub-Validate-${{ github.run_id }}
+
+      - name: Test AWS Credentials Setup
+        run: aws sts get-caller-identity
+
+      - name: Print Validation Success
+        run: echo "VALIDATION COMPLETED SUCCESSFULLY!"
+
+#-----------------------------------------------
+# BUILD AND PUSH
+#-----------------------------------------------
+
+  job_build_push:
+    name: BUILD AND PUSH
+    runs-on: ubuntu-latest
+    needs: job_validate
+
+    steps:
+      - name: Git Clone Repository
+        uses: actions/checkout@v7
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: GitHub-Build-${{ github.run_id }}
+
+      # Docker Buildx
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # ECR Login
+      - name: Login to Amazon ECR
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com
+          username: AWS
+          password: ${{ secrets.ECR_PASSWORD }}
+
+      # Build and Push Docker Image
+      - name: Build and Push Docker Image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          tags: |
+            ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+            ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/${{ env.ECR_REPOSITORY }}:${{ github.ref_name }}-latest
+
+      - name: Print Build Success
+        run: echo "BUILD AND PUSH COMPLETED SUCCESSFULLY!"
+
+#-----------------------------------------------
+# DEPLOY TO DEV
+#-----------------------------------------------
+
+  job_deploy_to_dev:
+    name: DEPLOY TO DEV
+    runs-on: ubuntu-latest
+    needs: job_build_push
+
+    if: github.ref == 'refs/heads/dev'
+
+    steps:
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: GitHub-Deploy-DEV-${{ github.run_id }}
+
+      - name: Deploy to AWS Lambda DEV
+        run: |
+          aws lambda update-function-code \
+            --function-name $LAMBDA_DEV_NAME \
+            --image-uri $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_REPOSITORY:dev-latest \
+            --publish
+
+      - name: Print DEV Deployment Success
+        run: echo "DEV DEPLOYMENT COMPLETED SUCCESSFULLY!"
+
+#-----------------------------------------------
+# DEPLOY TO PROD
+#-----------------------------------------------
+
+  job_deploy_to_prd:
+    name: DEPLOY TO PROD
+    runs-on: ubuntu-latest
+    needs: job_build_push
+
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: GitHub-Deploy-PROD-${{ github.run_id }}
+
+      - name: Deploy to AWS Lambda PROD
+        run: |
+          aws lambda update-function-code \
+            --function-name $LAMBDA_PRD_NAME \
+            --image-uri $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_REPOSITORY:main-latest \
+            --publish
+
+      - name: Print PROD Deployment Success
+        run: echo "PRODUCTION DEPLOYMENT COMPLETED SUCCESSFULLY!"
+
+#-----------------------------------------------
+# FINISH
+#-----------------------------------------------
+
+  finish_job:
+    name: FINISH
+    runs-on: ubuntu-latest
+
+    needs:
+      - job_validate
+      - job_build_push
+      - job_deploy_to_dev
+      - job_deploy_to_prd
+
+    if: |
+      always() &&
+      needs.job_validate.result == 'success' &&
+      needs.job_build_push.result == 'success' &&
+      (needs.job_deploy_to_dev.result == 'success' ||
+       needs.job_deploy_to_dev.result == 'skipped') &&
+      (needs.job_deploy_to_prd.result == 'success' ||
+       needs.job_deploy_to_prd.result == 'skipped')
+
+    steps:
+      - name: Print Pipeline Success
+        run: echo "GITHUB CI/CD PIPELINE COMPLETED SUCCESSFULLY!"
+
